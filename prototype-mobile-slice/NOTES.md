@@ -183,12 +183,12 @@ Changes:
 
 Acceptance evidence:
 
-- `npm test`: 13 server contract and safety tests passed.
+- `npm test`: 15 server contract, transport-cancellation, and safety tests passed.
 - `npm run check` and `git diff --check` passed.
-- The 390x844 controlled Playwright flow passed 35 assertions across two rounds, including deterministic KPI changes, stale-response isolation, fallback, retry, persistence, and zero console/page errors.
+- The 390x844 controlled Playwright flow passed 48 assertions, including two-round AI behavior, partial success, reload recovery, deterministic KPI changes, stale-response isolation, fallback, retry, Archive Wall, persistence, no horizontal overflow, and zero console/page errors.
 - Comfort, push, and deflect acceptance paths produced three distinct local KPI signatures; deflect also produced a distinct report title.
 - A real DeepSeek production-context request returned valid overlays for all six local incident ids and a whitelisted memory id; a real two-round browser smoke showed an AI debrief and a remembered strategy in the next briefing.
-- Final mobile screenshot: `output/playwright/mobile-ai-slice-smoke.png`.
+- Visual evidence: `output/playwright/mobile-ai-home.png`, `mobile-ai-event-sheet.png`, `mobile-ai-slice-smoke.png`, and `mobile-ai-archive.png`.
 
 Remaining product validation:
 

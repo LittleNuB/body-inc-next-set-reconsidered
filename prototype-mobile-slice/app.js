@@ -1,3 +1,5 @@
+import { hasForbiddenAiCopy } from "./ai-copy-policy.js";
+
 const app = document.querySelector("#app");
 const saveKey = "body-inc-mobile-slice-v2";
 const aiRequestBudgetMs = 22000;
@@ -677,8 +679,8 @@ function useHandling(handlingId, incidentId) {
     action: state.actionIndex + 1,
     handling: handlingId,
     target: incidentId,
-    eventTitle: state.lastEventTitle,
-    reaction: state.lastReaction,
+    eventTitle: buildHandlingTitle(handlingId, incidentId, false),
+    reaction: buildReaction(handlingId, incidentId, outcome.changes, outcome.risks, false),
     risks: outcome.risks,
     resolvedIncidentIds: resolvedIncidentIdsFromChanges(outcome.changes),
     incidents: activeIncidents().map((incident) => `${incidentCatalog[incident.id].title}${incident.severity}`)
@@ -1085,42 +1087,47 @@ function previewImpact(handlingId, targetId) {
   return parts.join(" · ");
 }
 
-function buildHandlingTitle(handlingId, targetId) {
-  const targetName = incidentDisplayMeta(targetId).title || "现场事故";
+function buildHandlingTitle(handlingId, targetId, useDisplayCopy = true) {
+  const targetName = incidentFeedbackMeta(targetId, useDisplayCopy).title || "现场事故";
   const opener = handlingTypes[handlingId]?.feedbackOpener || "已处理";
   return `${opener}：${targetName}`;
 }
 
-function buildReaction(handlingId, targetId, changes, risks) {
-  const changeText = formatTargetChanges(changes, targetId);
+function buildReaction(handlingId, targetId, changes, risks, useDisplayCopy = true) {
+  const changeText = formatTargetChanges(changes, targetId, useDisplayCopy);
   const riskText = risks.length ? `贴纸：${risks.slice(0, 2).join("、")}。` : "暂无新贴纸。";
   return `${changeText || "现场稳住。"} ${riskText}`;
 }
 
-function formatTargetChanges(changes, targetId) {
+function formatTargetChanges(changes, targetId, useDisplayCopy = true) {
   const merged = mergeChanges(changes).filter((change) => change.prev !== change.next);
   const target = merged.find((change) => change.id === targetId);
   const sideEffects = merged.filter((change) => change.id !== targetId && change.next > change.prev).slice(0, 2);
   const parts = [];
 
   if (target) {
-    const displayMeta = incidentDisplayMeta(target.id);
+    const displayMeta = incidentFeedbackMeta(target.id, useDisplayCopy);
     const name = displayMeta.title;
     if (target.next < target.prev) parts.push(target.next === 0 ? `${name}：${displayMeta.resolvedFlavor || "已清掉"}。` : `${name}降到 ${target.next}。`);
     else parts.push(`${name}升到 ${target.next}。`);
   } else {
-    parts.push(`${incidentDisplayMeta(targetId).title}暂稳。`);
+    parts.push(`${incidentFeedbackMeta(targetId, useDisplayCopy).title}暂稳。`);
   }
 
   if (sideEffects.length) {
     parts.push(
       `旁边：${sideEffects
-        .map((change) => `${incidentDisplayMeta(change.id).title}+${change.next - change.prev}`)
+        .map((change) => `${incidentFeedbackMeta(change.id, useDisplayCopy).title}+${change.next - change.prev}`)
         .join("、")}。`
     );
   }
 
   return parts.join(" ");
+}
+
+function incidentFeedbackMeta(incidentId, useDisplayCopy) {
+  if (useDisplayCopy) return incidentDisplayMeta(incidentId);
+  return incidentCatalog[incidentId] || { title: "现场事故", resolvedFlavor: "已清掉" };
 }
 
 function mergeChanges(changes) {
@@ -1546,7 +1553,7 @@ function normalizeStoredReport(report, index) {
     reportId: typeof value.reportId === "string" && value.reportId ? value.reportId : legacyReportId(value, index),
     history,
     reportComment: typeof value.reportComment === "string" ? value.reportComment.slice(0, 120) : "",
-    agentSource: ["ai", "local", "preparing"].includes(value.agentSource) ? value.agentSource : "local"
+    agentSource: value.agentSource === "ai" ? "ai" : "local"
   };
 }
 
@@ -1707,7 +1714,7 @@ function safeAiText(value, maxLength) {
 }
 
 function containsUnsafeTrainingAdvice(text) {
-  return /(伤病|受伤|疼痛|痛感|医生|就医|诊断|治疗|康复训练|后遗症|真实训练|训练描述|训练周期|训练效率|训练效果|生物力学|运动链|力线|发力|静态拉伸|拉伸流程|训练重量|公斤|\bkg\b|动作姿势|坐姿|调整姿势|训练建议|停止训练|继续训练|真实身体|身体倾斜|失去支撑|支撑力|影响呼吸|呼吸困难|站立|行走|小腿.{0,8}(支撑|稳定))/i.test(text);
+  return hasForbiddenAiCopy(text);
 }
 
 function escapeHtml(value) {
@@ -1736,7 +1743,7 @@ function homeAgentView(preparedPack) {
 }
 
 function reportAgentView(report) {
-  if (report.agentSource === "ai") return { label: "AI Agent", className: "is-ai", canRetry: false };
+  if (report.agentSource === "ai") return { label: "AI Agent", className: "is-ai", canRetry: state.agent.status === "failed" };
   if (report.agentSource === "preparing") return { label: "准备中", className: "is-preparing", canRetry: false };
   return { label: "本地预案", className: "is-local", canRetry: state.agent.status === "failed" };
 }
@@ -1804,14 +1811,21 @@ async function prepareRoundContent({ duration = state.duration, report = null, f
     if (!isCurrentAgentRequest(requestToken)) return;
     const normalized = normalizeAiPayload(payload, duration, requestMemoryFacts);
     if (!normalized) throw new Error("AI_INVALID_PAYLOAD");
+    if (!reportId && !normalized.nextRound) throw new Error("AI_NEXT_ROUND_MISSING");
 
     if (reportId) {
       const comment = normalized.reportComment || buildLocalReportComment(report);
       updateReportAgentState(reportId, { reportComment: comment, agentSource: normalized.reportComment ? "ai" : "local" });
     }
-    state.archive.preparedRoundPack = normalized.nextRound;
-    state.agent.status = "ready";
-    state.agent.error = "";
+    if (normalized.nextRound) state.archive.preparedRoundPack = normalized.nextRound;
+    const hasReportComment = !reportId || Boolean(normalized.reportComment);
+    const hasNextRound = Boolean(normalized.nextRound || preparedPackForDuration(duration));
+    state.agent.status = hasReportComment && hasNextRound ? "ready" : "failed";
+    state.agent.error = !hasReportComment
+      ? "AI 已备好下轮事故稿，但本轮复盘仍使用本地预案。"
+      : !hasNextRound
+        ? "AI 已补签本轮复盘，但下轮事故稿仍使用本地预案。"
+        : "";
     persistArchive();
     renderAgentSurface();
   } catch (error) {
@@ -1873,10 +1887,11 @@ function buildRoundContentContext(duration, report, memoryFacts) {
 function normalizeAiPayload(payload, duration, memoryFacts) {
   if (!payload || payload.ok !== true || payload.source !== "ai") return null;
   const nextRound = normalizeNextRound(payload.nextRound, duration, memoryFacts, true);
-  if (!nextRound) return null;
+  const reportComment = safeAiText(payload.reportComment, 120);
+  if (!nextRound && !reportComment) return null;
   return {
-    reportComment: safeAiText(payload.reportComment, 120),
-    nextRound,
+    reportComment,
+    ...(nextRound ? { nextRound } : {}),
     secretaryNote: safeAiText(payload.secretaryNote, 100)
   };
 }

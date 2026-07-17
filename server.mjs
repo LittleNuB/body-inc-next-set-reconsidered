@@ -9,6 +9,7 @@ import {
   parseJsonContent,
   sanitizeRoundContentResponse
 } from "./lib/ai-secretary.mjs";
+import { hasForbiddenAiCopy } from "./prototype-mobile-slice/ai-copy-policy.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const staticRoot = path.join(__dirname, "prototype-mobile-slice");
@@ -31,7 +32,12 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${host}:${port}`);
     if (req.method === "POST" && url.pathname === "/api/ai-secretary") {
-      await handleAiSecretary(req, res);
+      const clientAbort = createClientAbortScope(req, res);
+      try {
+        await handleAiSecretary(req, res, clientAbort.signal);
+      } finally {
+        clientAbort.dispose();
+      }
       return;
     }
 
@@ -50,11 +56,12 @@ server.listen(port, host, () => {
   console.log(`Body Inc mobile slice: http://${host}:${port}/`);
 });
 
-async function handleAiSecretary(req, res) {
+async function handleAiSecretary(req, res, signal) {
   let request;
   try {
     request = await readJsonBody(req);
   } catch {
+    if (signal.aborted) return;
     sendJson(res, 200, fallback("invalid_request"));
     return;
   }
@@ -78,12 +85,14 @@ async function handleAiSecretary(req, res) {
   }
 
   const key = await readDeepSeekKey();
+  if (signal.aborted) return;
   if (!key) {
     sendJson(res, 200, fallback("missing_key"));
     return;
   }
 
-  const completion = await callDeepSeek(key, prompt);
+  const completion = await callDeepSeek(key, prompt, signal);
+  if (signal.aborted || completion.reason === "client_aborted") return;
   if (!completion.ok) {
     sendJson(res, 200, fallback(completion.reason));
     return;
@@ -108,6 +117,27 @@ async function handleAiSecretary(req, res) {
   }
 
   sendJson(res, 200, { ok: true, source: "ai", ...sanitized });
+}
+
+function createClientAbortScope(req, res) {
+  const controller = new AbortController();
+  const abort = () => {
+    if (!controller.signal.aborted) controller.abort();
+  };
+  const abortOnEarlyResponseClose = () => {
+    if (!res.writableEnded) abort();
+  };
+
+  req.once("aborted", abort);
+  res.once("close", abortOnEarlyResponseClose);
+
+  return {
+    signal: controller.signal,
+    dispose() {
+      req.removeListener("aborted", abort);
+      res.removeListener("close", abortOnEarlyResponseClose);
+    }
+  };
 }
 
 async function serveStatic(url, res, headOnly) {
@@ -252,57 +282,98 @@ function buildReportPrompt(context) {
   };
 }
 
-async function callDeepSeek(key, prompt) {
+async function callDeepSeek(key, prompt, signal) {
   const requestBody = JSON.stringify(buildDeepSeekRequestBody(deepseekModel, prompt));
   if (process.platform === "win32") {
-    const powershellResult = await callDeepSeekWithPowerShell(key, requestBody);
+    const powershellResult = await callDeepSeekWithPowerShell(key, requestBody, signal);
     if (!powershellResult.canFallback) return powershellResult;
   }
 
-  return callDeepSeekWithFetch(key, requestBody);
+  return callDeepSeekWithFetch(key, requestBody, signal);
 }
 
-function callDeepSeekWithPowerShell(key, requestBody) {
+function callDeepSeekWithPowerShell(key, requestBody, signal) {
   const childEnvironment = buildPowerShellEnvironment(key, requestBody);
   return new Promise((resolve) => {
-    execFile(
-      "powershell.exe",
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        deepseekPowerShellScript
-      ],
-      {
-        windowsHide: true,
-        timeout: 20000,
-        encoding: "utf8",
-        maxBuffer: 1024 * 1024,
-        env: childEnvironment
-      },
-      (error, stdout) => {
-        childEnvironment.BODY_INC_DEEPSEEK_KEY = "";
-        childEnvironment.BODY_INC_DEEPSEEK_BODY_B64 = "";
+    let child;
+    let timeout;
+    let settled = false;
 
-        if (error?.code === "ENOENT") {
-          resolve({ ok: false, reason: "powershell_unavailable", canFallback: true });
-          return;
-        }
-        if (error?.killed) {
-          resolve({ ok: false, reason: "deepseek_timeout" });
-          return;
-        }
-        if (error) {
-          resolve({ ok: false, reason: "deepseek_transport" });
-          return;
-        }
-
-        resolve(parsePowerShellEnvelope(stdout));
+    const clearSensitiveEnvironment = () => {
+      childEnvironment.BODY_INC_DEEPSEEK_KEY = "";
+      childEnvironment.BODY_INC_DEEPSEEK_BODY_B64 = "";
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timeout) clearTimeout(timeout);
+      signal?.removeEventListener("abort", abortForClient);
+      clearSensitiveEnvironment();
+      resolve(result);
+    };
+    const terminateChild = () => {
+      if (!child || child.killed) return;
+      try {
+        child.kill();
+      } catch {
+        // Completion still resolves once; the process close callback is ignored.
       }
-    );
+    };
+    const abortForClient = () => {
+      terminateChild();
+      finish({ ok: false, reason: "client_aborted" });
+    };
+
+    if (signal?.aborted) {
+      finish({ ok: false, reason: "client_aborted" });
+      return;
+    }
+    signal?.addEventListener("abort", abortForClient, { once: true });
+
+    try {
+      child = execFile(
+        "powershell.exe",
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          deepseekPowerShellScript
+        ],
+        {
+          windowsHide: true,
+          encoding: "utf8",
+          maxBuffer: 1024 * 1024,
+          env: childEnvironment
+        },
+        (error, stdout) => {
+          if (signal?.aborted) {
+            finish({ ok: false, reason: "client_aborted" });
+            return;
+          }
+          if (error?.code === "ENOENT") {
+            finish({ ok: false, reason: "powershell_unavailable", canFallback: true });
+            return;
+          }
+          if (error) {
+            finish({ ok: false, reason: "deepseek_transport" });
+            return;
+          }
+
+          finish(parsePowerShellEnvelope(stdout));
+        }
+      );
+    } catch {
+      finish({ ok: false, reason: "deepseek_transport" });
+      return;
+    }
+
+    timeout = setTimeout(() => {
+      terminateChild();
+      finish({ ok: false, reason: "deepseek_timeout" });
+    }, 20000);
   });
 }
 
@@ -349,9 +420,19 @@ function parsePowerShellEnvelope(stdout) {
   return { ok: false, reason: "deepseek_transport" };
 }
 
-async function callDeepSeekWithFetch(key, requestBody) {
+async function callDeepSeekWithFetch(key, requestBody, signal) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
+  let abortReason = "";
+  const abort = (reason) => {
+    if (abortReason) return;
+    abortReason = reason;
+    controller.abort();
+  };
+  const abortForClient = () => abort("client_aborted");
+
+  if (signal?.aborted) return { ok: false, reason: "client_aborted" };
+  signal?.addEventListener("abort", abortForClient, { once: true });
+  const timeout = setTimeout(() => abort("deepseek_timeout"), 20000);
   try {
     const response = await fetch(deepseekUrl, {
       method: "POST",
@@ -366,10 +447,11 @@ async function callDeepSeekWithFetch(key, requestBody) {
     if (!response.ok) return { ok: false, reason: `deepseek_${response.status}` };
     return { ok: true, data: await response.json() };
   } catch (error) {
-    const reason = error?.name === "AbortError" ? "deepseek_timeout" : "deepseek_network";
+    const reason = error?.name === "AbortError" ? abortReason || "deepseek_network" : "deepseek_network";
     return { ok: false, reason };
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener("abort", abortForClient);
   }
 }
 
@@ -419,12 +501,8 @@ function sanitizeReportResponse(value) {
 function textLimit(value, max) {
   if (typeof value !== "string") return "";
   const cleaned = value.replace(/[\u0000-\u001f<>]/g, "").replace(/\s+/g, " ").trim();
-  if (hasForbiddenCopy(cleaned)) return "";
+  if (hasForbiddenAiCopy(cleaned)) return "";
   return cleaned.slice(0, max);
-}
-
-function hasForbiddenCopy(value) {
-  return /体脂|HIIT|蛋白|乳酸|kg|公斤|每天|每周|次数|重量|层|训练计划|营养|动作指导|练断|受伤|伤痛|损伤|老腰|腰|膝盖损伤|\d+\s*(次|层|kg|公斤|分钟)/i.test(value);
 }
 
 function fallback(reason) {

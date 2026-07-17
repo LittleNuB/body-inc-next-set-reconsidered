@@ -9,6 +9,7 @@ import {
   parseJsonContent,
   sanitizeRoundContentResponse
 } from "../lib/ai-secretary.mjs";
+import { hasForbiddenAiCopy } from "../prototype-mobile-slice/ai-copy-policy.js";
 
 const validContext = {
   department: "legs",
@@ -152,7 +153,7 @@ test("drops medical, real-training, and numerical training instructions", () => 
 
   assert.equal(result.reportComment, undefined);
   assert.deepEqual(result.nextRound.incidents, []);
-  assert.equal(result.nextRound.briefing, "记得：上局最常使用转移。腿部事业群只讨论游戏内的历史债务。");
+  assert.equal(result.nextRound.briefing, "腿部事业群只讨论游戏内的历史债务。");
   assert.equal(result.secretaryNote, "AI Agent 已完成本轮改稿。");
 });
 
@@ -179,7 +180,7 @@ test("drops observed biomechanics and training-efficiency copy", () => {
 
   assert.equal(result.reportComment, undefined);
   assert.deepEqual(result.nextRound.incidents, []);
-  assert.equal(result.nextRound.briefing, "记得：上局最常使用转移。腿部事业群继续处理办公室历史债务。");
+  assert.equal(result.nextRound.briefing, "腿部事业群继续处理办公室历史债务。");
   assert.equal(result.secretaryNote, "AI Agent 已完成本轮改稿。");
 });
 
@@ -202,8 +203,8 @@ test("drops leaked real-training and stretching language", () => {
     validContext
   );
 
-  assert.equal(result.nextRound.memoryFactId, "strategy:deflect");
-  assert.equal(result.nextRound.briefing, "记得：上局最常使用转移。");
+  assert.equal(result.nextRound.memoryFactId, undefined);
+  assert.equal(result.nextRound.briefing, undefined);
   assert.deepEqual(result.nextRound.incidents, [
     { id: "ppt_bubble", resolvedFlavor: "办公室完成归档" }
   ]);
@@ -227,8 +228,8 @@ test("drops realistic body-state copy while preserving safe office fields", () =
     validContext
   );
 
-  assert.equal(result.nextRound.memoryFactId, "strategy:deflect");
-  assert.equal(result.nextRound.briefing, "记得：上局最常使用转移。");
+  assert.equal(result.nextRound.memoryFactId, undefined);
+  assert.equal(result.nextRound.briefing, undefined);
   assert.deepEqual(result.nextRound.incidents, [
     { id: "ppt_bubble", title: "战略泡泡返工", resolvedFlavor: "办公室已重新归档" }
   ]);
@@ -245,19 +246,28 @@ test("accepts partial incident copy, rejects empty overlays, and whitelists memo
     validContext
   );
 
-  assert.equal(partial.nextRound.briefing, "记得：上局最常使用转移。");
-  assert.equal(partial.nextRound.memoryFactId, "strategy:deflect");
+  assert.equal(partial.nextRound.briefing, undefined);
+  assert.equal(partial.nextRound.memoryFactId, undefined);
   assert.deepEqual(partial.nextRound.incidents, [
     { id: "chair_crisis", line: "工位已申请结构性调整" }
   ]);
 
-  assert.equal(
+  assert.deepEqual(
     sanitizeRoundContentResponse(
-      { reportComment: "只有复盘不足以构成下一局内容", nextRound: { incidents: [] } },
+      { reportComment: "只有复盘也应作为部分有效输出", nextRound: { incidents: [] } },
       validContext
     ),
-    null
+    {
+      reportComment: "只有复盘也应作为部分有效输出",
+      secretaryNote: "AI Agent 已完成本轮改稿。"
+    }
   );
+});
+
+test("shared AI copy policy rejects unsafe advice without blocking office copy", () => {
+  assert.equal(hasForbiddenAiCopy("建议摄入蛋白质并进入新的训练周期"), true);
+  assert.equal(hasForbiddenAiCopy("站立时身体倾斜并影响呼吸"), true);
+  assert.equal(hasForbiddenAiCopy("战略泡泡正在申请追加办公室预算"), false);
 });
 
 test("parses JSON content and rejects invalid or empty model content", () => {
@@ -342,12 +352,24 @@ test("Windows transport passes secrets through child environment and only falls 
   assert.match(source, /process\.platform === "win32"/);
   assert.match(source, /execFile\(\s*"powershell\.exe"/);
   assert.match(source, /windowsHide:\s*true/);
-  assert.match(source, /timeout:\s*20000/);
+  assert.match(source, /setTimeout\(.*deepseek_timeout[\s\S]*20000/);
   assert.match(source, /BODY_INC_DEEPSEEK_KEY:\s*key/);
   assert.match(source, /BODY_INC_DEEPSEEK_BODY_B64:/);
   assert.match(source, /error\?\.code === "ENOENT"/);
   assert.match(source, /canFallback:\s*true/);
   assert.doesNotMatch(source, /ArgumentList.*(?:key|requestBody)/i);
+});
+
+test("client cancellation reaches both DeepSeek transports", () => {
+  const source = fs.readFileSync(new URL("../server.mjs", import.meta.url), "utf8");
+
+  assert.match(source, /createClientAbortScope\(req, res\)/);
+  assert.match(source, /callDeepSeek\(key, prompt, signal\)/);
+  assert.match(source, /child\.kill\(\)/);
+  assert.match(source, /reason: "client_aborted"/);
+  assert.match(source, /signal\?\.removeEventListener\("abort"/);
+  assert.match(source, /BODY_INC_DEEPSEEK_KEY = ""/);
+  assert.match(source, /BODY_INC_DEEPSEEK_BODY_B64 = ""/);
 });
 
 test("PowerShell adapter uses system proxy behavior and emits JSON envelopes only", () => {

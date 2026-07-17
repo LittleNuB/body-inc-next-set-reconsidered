@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --use-env-proxy server.mjs",
-    "check": "node --check server.mjs && node --check lib/ai-secretary.mjs && node --check prototype-proof-of-fun/app.js && node --check prototype-mobile-slice/app.js && node --check output/playwright/verify-body-inc-b.js && node --check output/playwright/verify-mobile-slice.js && node --check output/playwright/verify-mobile-ai-slice.js",
+    "check": "node --check server.mjs && node --check lib/ai-secretary.mjs && node --check prototype-proof-of-fun/app.js && node --check prototype-mobile-slice/ai-copy-policy.js && node --check prototype-mobile-slice/app.js && node --check output/playwright/verify-body-inc-b.js && node --check output/playwright/verify-mobile-slice.js && node --check output/playwright/verify-mobile-ai-slice.js",
     "test": "node --test test/*.test.mjs"
   }
 }

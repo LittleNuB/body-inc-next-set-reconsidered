@@ -119,11 +119,12 @@ The slice is complete only when all of the following pass:
 
 Accepted locally on 2026-07-17:
 
-- All 13 Node contract and safety tests pass; static checks and diff checks pass.
-- A controlled 390x844 two-round Playwright flow passes 35 assertions with no console or page errors.
+- All 15 Node contract, transport-cancellation, and safety tests pass; static checks and diff checks pass.
+- A controlled 390x844 Playwright flow passes 48 assertions, including two-round AI behavior, partial success, reload recovery, Archive Wall, three strategy signatures, no horizontal overflow, and no console or page errors.
 - Comfort, push, and deflect produce three distinct deterministic KPI signatures; deflect also produces a different report title in the acceptance scenario.
 - A real DeepSeek request using all six production incident slots returns six valid id-bound overlays and the requested whitelisted memory id.
 - A real browser two-round smoke shows an AI report debrief and a remembered local strategy fact in the next briefing.
 - AI failure, retry, stale response isolation, local report-first rendering, archive persistence, and key isolation are verified.
+- Superseded browser requests cancel the active server transport; AI display titles do not enter deterministic report history.
 
 The remaining gate is product judgment rather than implementation: a human playtest must decide whether the department personality creates enough replay desire.
