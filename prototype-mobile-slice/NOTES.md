@@ -166,3 +166,31 @@ Validation focus:
 - Do three play styles split into different rating/title/culture outcomes?
 - Can the player identify the main regret without reading a long explanation?
 - Does the next-round hint feel like office-world advice rather than a tutorial or training recommendation?
+
+## 2026-07-17 Local AI Playable Slice
+
+Goal: ship one complete local game loop with real AI variety while keeping every gameplay decision deterministic.
+
+Changes:
+
+- `npm run dev` now serves this slice at `http://127.0.0.1:8765/` and proxies DeepSeek requests without exposing the API key to the browser.
+- Home prepares an optional AI round pack in the background; starting, timing, handling, and settlement never wait for AI.
+- AI may rewrite only the briefing and visible copy for known incident ids. Local data still owns severity, KPI changes, side effects, risks, timing, ratings, and report facts.
+- Settlement saves the local report first, then adds an AI department debrief and prepares the next round.
+- Recent deterministic strategy/report facts produce a bounded department memory. The next AI briefing can refer to one allowed memory id.
+- Invalid, unsafe, stale, unavailable, or late AI output is discarded. The UI shows `AI Agent`, `Preparing`, or `Local fallback`, and failed calls can be retried.
+- Medical, real-training, realistic-body-state, and numerical exercise instructions are rejected on both the server and client boundaries.
+
+Acceptance evidence:
+
+- `npm test`: 13 server contract and safety tests passed.
+- `npm run check` and `git diff --check` passed.
+- The 390x844 controlled Playwright flow passed 35 assertions across two rounds, including deterministic KPI changes, stale-response isolation, fallback, retry, persistence, and zero console/page errors.
+- Comfort, push, and deflect acceptance paths produced three distinct local KPI signatures; deflect also produced a distinct report title.
+- A real DeepSeek production-context request returned valid overlays for all six local incident ids and a whitelisted memory id; a real two-round browser smoke showed an AI debrief and a remembered strategy in the next briefing.
+- Final mobile screenshot: `output/playwright/mobile-ai-slice-smoke.png`.
+
+Remaining product validation:
+
+- Human playtest whether the AI department personality creates stronger replay desire.
+- Compare the accepted DOM baseline with a future Pixi/Cocos or WeChat Mini Game implementation; do not migrate engines before preserving this behavior contract.

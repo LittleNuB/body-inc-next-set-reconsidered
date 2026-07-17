@@ -49,9 +49,9 @@ All four KPIs aim for the middle **可复工区**, not max value.
 
 AI boundary:
 
-- AI may support expression variety later.
+- AI now supplies bounded incident presentation copy, a department debrief, and a next-round briefing through the local DeepSeek proxy.
 - AI must not control strategy, KPI deltas, incident rules, ratings, risks, or flow.
-- The current mobile slice intentionally omits AI. It is testing the toy-core loop first.
+- AI output binds to existing local incident and memory-fact ids. Invalid, unsafe, late, or unavailable output falls back to local copy without blocking play.
 
 ## Current Mobile Slice
 
@@ -66,21 +66,23 @@ Main files:
 - `prototype-mobile-slice/app.js`
 - `prototype-mobile-slice/NOTES.md`
 
-Run with the local static server:
+Run with the local AI proxy and static server:
 
 ```powershell
-node .\output\playwright\static-server.mjs .\prototype-mobile-slice 8770
+npm run dev
 ```
 
 Then open:
 
-`http://127.0.0.1:8770/index.html`
+`http://127.0.0.1:8765/`
 
 Current state:
 
 - Mobile portrait H5/PWA direction.
 - One department: 腿部事业群.
 - 30 / 60 / 90 second round choices.
+- Real DeepSeek content preparation through a server-only API key, with local fallback and retry.
+- Cross-round department memory based only on deterministic game facts.
 - Main scene: pixel office with visible incidents.
 - The round is framed as **办公室正在出事**, not an agenda list.
 - Incidents appear as room cards: 腿部趴桌, 供氧账本变红, PPT 泡泡, 审计红灯, 刺激仪表, 历史文件.
@@ -134,23 +136,29 @@ The agent's job should be understood as:
 
 ## Recommended Next Step
 
-2026-06-22 planning update:
+2026-07-17 direction update:
 
-The next architecture direction is documented in:
+The immediate delivery direction is documented in:
 
+- `docs/RFC_LOCAL_AI_PLAYABLE_SLICE.md`
 - `docs/ADR_PIXI_RENDERING_BOUNDARY.md`
 - `docs/AGENT_DEPARTMENT_MEMORY_MODEL.md`
 
+Implementation status on 2026-07-17:
+
+- The local AI-enabled mobile H5 vertical slice is implemented and locally accepted.
+- The deterministic loop, real DeepSeek output, six-id incident overlay contract, report debrief, fallback/retry, stale-response isolation, and next-round memory have automated or real-service evidence.
+- The remaining question is human product validation: whether the AI department feels alive enough to improve replay desire.
+
 Recommended development order:
 
-1. Review and merge `codex/mobile-result-feedback` if it remains the best DOM baseline.
-2. Extract rules/state/data from `prototype-mobile-slice/app.js` into a shared rules layer.
-3. Add Back Infrastructure Department as configuration, not copied DOM logic.
-4. Build `prototype-pixi-slice` for only the Leg Business Group 90-second office scene.
-5. Compare DOM and Pixi versions before deciding whether to migrate the main mobile slice.
-6. Add AI secretary/memory only after the deterministic department loop is stable.
+1. Run a human playtest focused on replay desire, incident readability, and whether the department feels more alive.
+2. Freeze any resulting gameplay/copy adjustments as the accepted DOM behavior baseline.
+3. Extract the accepted deterministic rules/state layer.
+4. Revisit Pixi/Cocos and WeChat Mini Game migration using this playable AI baseline as the reference.
+5. Add Back Infrastructure Department as configuration, not copied UI logic.
 
-Do not let Pixi or AI decide rules. Pixi should render the office scene. AI should express deterministic facts and department memory.
+Do not let Pixi or AI decide rules. AI may generate visible incident copy only when it is bound to a local incident id and deterministic effect template.
 
 Validation question for the current mobile loop:
 

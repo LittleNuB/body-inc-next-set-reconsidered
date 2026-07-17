@@ -1,15 +1,23 @@
 import http from "node:http";
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  buildDeepSeekRequestBody,
+  buildRoundContentPrompt,
+  parseJsonContent,
+  sanitizeRoundContentResponse
+} from "./lib/ai-secretary.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const staticRoot = path.join(__dirname, "prototype-proof-of-fun");
+const staticRoot = path.join(__dirname, "prototype-mobile-slice");
 const host = process.env.HOST || "127.0.0.1";
 const port = Number(process.env.PORT || 8765);
 const deepseekUrl = "https://api.deepseek.com/chat/completions";
 const deepseekModel = process.env.DEEPSEEK_MODEL || "deepseek-v4-flash";
 const defaultKeyFile = "C:\\Users\\LittleNub\\Desktop\\Key.txt";
+const deepseekPowerShellScript = path.join(__dirname, "scripts", "invoke-deepseek.ps1");
 
 const contentTypes = {
   ".html": "text/html; charset=utf-8",
@@ -39,27 +47,39 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(port, host, () => {
-  console.log(`Body Inc prototype: http://${host}:${port}/index.html?variant=B`);
+  console.log(`Body Inc mobile slice: http://${host}:${port}/`);
 });
 
 async function handleAiSecretary(req, res) {
-  const request = await readJsonBody(req);
-  const key = await readDeepSeekKey();
-  if (!key) {
-    sendJson(res, 200, fallback("missing_key"));
+  let request;
+  try {
+    request = await readJsonBody(req);
+  } catch {
+    sendJson(res, 200, fallback("invalid_request"));
     return;
   }
 
   const kind = request?.kind;
   const context = request?.context || {};
-  if (kind !== "agenda" && kind !== "report") {
+  if (kind !== "agenda" && kind !== "report" && kind !== "round_content") {
     sendJson(res, 200, fallback("invalid_kind"));
     return;
   }
 
-  const prompt = kind === "agenda" ? buildAgendaPrompt(context) : buildReportPrompt(context);
+  const prompt =
+    kind === "agenda"
+      ? buildAgendaPrompt(context)
+      : kind === "report"
+        ? buildReportPrompt(context)
+        : buildRoundContentPrompt(context);
   if (!prompt) {
     sendJson(res, 200, fallback("invalid_context"));
+    return;
+  }
+
+  const key = await readDeepSeekKey();
+  if (!key) {
+    sendJson(res, 200, fallback("missing_key"));
     return;
   }
 
@@ -70,13 +90,18 @@ async function handleAiSecretary(req, res) {
   }
 
   const content = completion.data?.choices?.[0]?.message?.content;
-  const parsed = parseJsonContent(content);
+  const parsed = parseJsonContent(content, { allowWrapped: kind !== "round_content" });
   if (!parsed) {
     sendJson(res, 200, fallback("invalid_json"));
     return;
   }
 
-  const sanitized = kind === "agenda" ? sanitizeAgendaResponse(parsed, context.agenda) : sanitizeReportResponse(parsed);
+  const sanitized =
+    kind === "agenda"
+      ? sanitizeAgendaResponse(parsed, context.agenda)
+      : kind === "report"
+        ? sanitizeReportResponse(parsed)
+        : sanitizeRoundContentResponse(parsed, context);
   if (!sanitized) {
     sendJson(res, 200, fallback("invalid_ai_payload"));
     return;
@@ -88,7 +113,8 @@ async function handleAiSecretary(req, res) {
 async function serveStatic(url, res, headOnly) {
   const pathname = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
   const file = path.resolve(staticRoot, `.${pathname}`);
-  if (!file.startsWith(staticRoot)) {
+  const relativePath = path.relative(staticRoot, file);
+  if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
     res.writeHead(403);
     res.end("forbidden");
     return;
@@ -227,8 +253,105 @@ function buildReportPrompt(context) {
 }
 
 async function callDeepSeek(key, prompt) {
+  const requestBody = JSON.stringify(buildDeepSeekRequestBody(deepseekModel, prompt));
+  if (process.platform === "win32") {
+    const powershellResult = await callDeepSeekWithPowerShell(key, requestBody);
+    if (!powershellResult.canFallback) return powershellResult;
+  }
+
+  return callDeepSeekWithFetch(key, requestBody);
+}
+
+function callDeepSeekWithPowerShell(key, requestBody) {
+  const childEnvironment = buildPowerShellEnvironment(key, requestBody);
+  return new Promise((resolve) => {
+    execFile(
+      "powershell.exe",
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        deepseekPowerShellScript
+      ],
+      {
+        windowsHide: true,
+        timeout: 20000,
+        encoding: "utf8",
+        maxBuffer: 1024 * 1024,
+        env: childEnvironment
+      },
+      (error, stdout) => {
+        childEnvironment.BODY_INC_DEEPSEEK_KEY = "";
+        childEnvironment.BODY_INC_DEEPSEEK_BODY_B64 = "";
+
+        if (error?.code === "ENOENT") {
+          resolve({ ok: false, reason: "powershell_unavailable", canFallback: true });
+          return;
+        }
+        if (error?.killed) {
+          resolve({ ok: false, reason: "deepseek_timeout" });
+          return;
+        }
+        if (error) {
+          resolve({ ok: false, reason: "deepseek_transport" });
+          return;
+        }
+
+        resolve(parsePowerShellEnvelope(stdout));
+      }
+    );
+  });
+}
+
+function buildPowerShellEnvironment(key, requestBody) {
+  const inheritedNames = [
+    "SystemRoot",
+    "WINDIR",
+    "ComSpec",
+    "PATH",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PSModulePath"
+  ];
+  const childEnvironment = {};
+  for (const name of inheritedNames) {
+    if (process.env[name]) childEnvironment[name] = process.env[name];
+  }
+  return {
+    ...childEnvironment,
+    BODY_INC_DEEPSEEK_KEY: key,
+    BODY_INC_DEEPSEEK_BODY_B64: Buffer.from(requestBody, "utf8").toString("base64")
+  };
+}
+
+function parsePowerShellEnvelope(stdout) {
+  try {
+    const envelope = JSON.parse(String(stdout || "").trim());
+    if (envelope?.ok === true && envelope.data && typeof envelope.data === "object") {
+      return { ok: true, data: envelope.data };
+    }
+    if (envelope?.ok === false) {
+      const reason = /^deepseek_(?:\d{3}|timeout|network|transport)$/.test(envelope.reason)
+        ? envelope.reason
+        : "deepseek_transport";
+      return { ok: false, reason };
+    }
+  } catch {
+    // The request may already have been sent; do not retry an invalid child response.
+  }
+  return { ok: false, reason: "deepseek_transport" };
+}
+
+async function callDeepSeekWithFetch(key, requestBody) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeout = setTimeout(() => controller.abort(), 20000);
   try {
     const response = await fetch(deepseekUrl, {
       method: "POST",
@@ -237,17 +360,7 @@ async function callDeepSeek(key, prompt) {
         authorization: `Bearer ${key}`,
         "content-type": "application/json"
       },
-      body: JSON.stringify({
-        model: deepseekModel,
-        thinking: { type: "disabled" },
-        messages: [
-          { role: "system", content: prompt.system },
-          { role: "user", content: prompt.user }
-        ],
-        temperature: 0.9,
-        max_tokens: 1400,
-        response_format: { type: "json_object" }
-      })
+      body: requestBody
     });
 
     if (!response.ok) return { ok: false, reason: `deepseek_${response.status}` };
@@ -301,22 +414,6 @@ function sanitizeReportResponse(value) {
     event,
     secretaryNote: textLimit(value.secretaryNote, 80) || "AI 会议秘书补充了财报摘要。"
   };
-}
-
-function parseJsonContent(content) {
-  if (!content || typeof content !== "string") return null;
-  try {
-    return JSON.parse(content);
-  } catch {
-    const start = content.indexOf("{");
-    const end = content.lastIndexOf("}");
-    if (start === -1 || end === -1 || end <= start) return null;
-    try {
-      return JSON.parse(content.slice(start, end + 1));
-    } catch {
-      return null;
-    }
-  }
 }
 
 function textLimit(value, max) {

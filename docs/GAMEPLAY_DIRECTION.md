@@ -1,6 +1,24 @@
 # Gameplay Direction: Real Mobile Game
 
-Last updated: 2026-06-02
+Last updated: 2026-07-17
+
+## 2026-07-17 Immediate Delivery Direction
+
+The immediate milestone is now a local AI-enabled playable vertical slice:
+
+> Ship a mobile H5 game that can be played repeatedly on localhost, uses a real DeepSeek call, and proves that the Leg Business Group remembers the player's game behavior across rounds.
+
+This milestone takes priority over Pixi/Cocos migration, WeChat Mini Game packaging, a second department, and broad rules-engine extraction.
+
+The current deterministic mobile loop remains the game. AI adds content variety and department personality by:
+
+- Generating visible copy for locally selected incident templates.
+- Writing a department debrief from deterministic report facts.
+- Referring to locally recorded strategy and report facts in the next round.
+
+AI must never generate or alter KPI deltas, severity, incident effects, risk stickers, timing, ratings, report facts, or real training advice. The game remains playable with local copy when AI is unavailable, but the milestone is not accepted until a real DeepSeek two-round path succeeds.
+
+The implementation contract and acceptance gates are defined in `docs/RFC_LOCAL_AI_PLAYABLE_SLICE.md`.
 
 ## 2026-06-22 Architecture Decisions
 

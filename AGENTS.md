@@ -7,11 +7,12 @@ This file defines how agents should work on this project.
 Read these first, in order:
 
 1. `docs/GAMEPLAY_DIRECTION.md`
-2. `docs/ADR_PIXI_RENDERING_BOUNDARY.md`
-3. `docs/AGENT_DEPARTMENT_MEMORY_MODEL.md`
-4. `docs/HANDOFF.md`
-5. `prototype-mobile-slice/NOTES.md`
-6. `prototype-mobile-slice/app.js`
+2. `docs/RFC_LOCAL_AI_PLAYABLE_SLICE.md`
+3. `docs/ADR_PIXI_RENDERING_BOUNDARY.md`
+4. `docs/AGENT_DEPARTMENT_MEMORY_MODEL.md`
+5. `docs/HANDOFF.md`
+6. `prototype-mobile-slice/NOTES.md`
+7. `prototype-mobile-slice/app.js`
 
 Historical references:
 
@@ -57,7 +58,7 @@ Local rules own:
 - Report facts.
 - Department memory tags.
 
-AI may express local facts, but must not decide rules.
+AI may generate incident presentation copy and express local facts or memory, but must not decide rules. AI incident copy must bind to an existing local incident id; severity, effects, risks, timing, ratings, and report facts remain local.
 
 PixiJS, when introduced, should render the in-round office scene only:
 
@@ -244,12 +245,12 @@ Each new thread needs:
 
 ## Current Recommended Development Order
 
-1. Review and merge `codex/mobile-result-feedback` if it remains the best DOM baseline.
-2. Extract rules/state/data from `prototype-mobile-slice/app.js`.
-3. Add Back Infrastructure Department as configuration.
-4. Build `prototype-pixi-slice` for the Leg Business Group 90-second office scene only.
-5. Compare DOM and Pixi versions.
-6. Add AI secretary and memory only after the deterministic department loop is stable.
+1. Complete and accept the local AI-enabled mobile H5 vertical slice.
+2. Verify two-round replay, real DeepSeek output, AI fallback, and department memory on 390x844.
+3. Playtest whether AI incident variety and remembered department attitude improve one-more-round pressure.
+4. Freeze the accepted gameplay behavior, then extract rules/state/data from `prototype-mobile-slice/app.js`.
+5. Revisit the game-engine and WeChat Mini Game migration decision using the accepted local slice as the reference.
+6. Add Back Infrastructure Department only after the one-department AI loop is stable.
 
 ## Validation Commands
 
@@ -291,4 +292,3 @@ Core flow to verify:
 - Keep large refactors separate from gameplay tuning.
 - Update docs when architecture or product boundaries change.
 - Prefer small commits with a clear product or architecture purpose.
-

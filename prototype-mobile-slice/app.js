@@ -1,5 +1,7 @@
 const app = document.querySelector("#app");
 const saveKey = "body-inc-mobile-slice-v2";
+const aiRequestBudgetMs = 22000;
+const strategyIds = ["comfort", "push", "vision", "deflect"];
 
 const targetZone = { min: 40, max: 68 };
 const durationOptions = {
@@ -178,6 +180,7 @@ const kpiIncidentRules = [
   { anyActiveDanger: true, incidentId: "audit_lamp" }
 ];
 
+const initialArchive = loadArchive();
 const state = {
   phase: "home",
   duration: 90,
@@ -199,12 +202,23 @@ const state = {
   pendingHandlingToken: null,
   stamped: false,
   report: null,
-  archive: loadArchive(),
+  archive: initialArchive,
+  roundContent: localRoundContent(90),
+  agent: {
+    status: hasPreparedPack(initialArchive, 90) ? "ready" : "idle",
+    error: "",
+    requestSequence: 0,
+    activeRequestToken: null,
+    requestDuration: 0,
+    targetReportId: "",
+    controller: null
+  },
   timer: null,
   roundId: 0
 };
 
 render();
+window.setTimeout(() => ensureRoundContentPrepared(), 0);
 
 function render() {
   app.innerHTML = `<section class="phone"><div class="screen">${renderPhase()}</div></section>`;
@@ -220,6 +234,8 @@ function renderPhase() {
 
 function renderHome() {
   const archive = state.archive;
+  const preparedPack = preparedPackForDuration(state.duration);
+  const homeAgent = homeAgentView(preparedPack);
   return `
     <section class="hero">
       <div>
@@ -236,6 +252,15 @@ function renderHome() {
             <h2 class="dept-title">腿部事业群</h2>
             <p class="hint">建议 ${recommendedDurationText()}，理由是楼梯业务仍在诉讼。</p>
           </div>
+        </div>
+        <div class="agent-card ${homeAgent.className}">
+          <div class="agent-card-head">
+            <span class="agent-status">${homeAgent.label}</span>
+            <span class="micro">部门记忆 Agent</span>
+          </div>
+          <strong>${escapeHtml(homeAgent.title)}</strong>
+          <p>${escapeHtml(homeAgent.message)}</p>
+          ${homeAgent.canRetry ? '<button class="agent-retry" data-action="retry-ai">重试 AI</button>' : ""}
         </div>
         <div>
           <p class="micro">本轮休息时间</p>
@@ -268,7 +293,7 @@ function renderGame() {
   const active = activeIncidents();
   if (!state.stamped) ensureSelectedIncident(active);
   const primaryIncident = active.find((incident) => incident.id === state.selectedIncidentId) || active[0];
-  const primaryMeta = primaryIncident ? incidentCatalog[primaryIncident.id] : null;
+  const primaryMeta = primaryIncident ? incidentDisplayMeta(primaryIncident.id) : null;
   const modalIncident = state.modalIncidentId ? getIncident(state.modalIncidentId) : null;
   const canShowModal = modalIncident && modalIncident.severity > 0;
   const overtime = state.timeLeft < 0;
@@ -277,8 +302,9 @@ function renderGame() {
   const pressureLeft = Math.max(0, state.nextIncidentAt - state.elapsed);
   const urgency = primaryIncident && primaryMeta ? `${primaryMeta.title}${"!".repeat(primaryIncident.severity)}` : "暂无事故";
   const pressureText = pressureLeft > 0 ? `${pressureLeft}s 后升级` : "即将升级";
-  const speechTitle = state.lastEventTitle || (primaryMeta ? `最急：${primaryMeta.title}` : "办公室暂时安静");
-  const speechHint = state.lastReaction || primaryMeta?.line || "点事故牌，选一个处理方式。";
+  const hasHandlingFeedback = Boolean(state.lastEventTitle || state.lastReaction);
+  const speechTitle = state.lastEventTitle || (state.roundContent.briefing ? "部门开场" : primaryMeta ? `最急：${primaryMeta.title}` : "办公室暂时安静");
+  const speechHint = state.lastReaction || state.roundContent.briefing || primaryMeta?.line || "点事故牌，选一个处理方式。";
 
   return `
     <section class="game">
@@ -291,7 +317,7 @@ function renderGame() {
         <div class="status-pills">
           <span>${actionText}</span>
           <span class="${pressureLeft <= 6 && canAct ? "hot-pill" : ""}">${canAct ? pressureText : "行动用完"}</span>
-          <span class="urgent-pill">最急 ${urgency}</span>
+          <span class="urgent-pill">最急 ${escapeHtml(urgency)}</span>
         </div>
       </div>
 
@@ -304,9 +330,9 @@ function renderGame() {
         ${state.duration >= 90 || hasActiveIncident("audit_lamp") || state.risks.length ? renderSprite("audit", [hasActiveIncident("audit_lamp") ? "alarm" : "", spriteFeedbackClass("audit")].filter(Boolean).join(" ")) : ""}
         ${renderIncidents(canAct && !state.stamped, state.selectedIncidentId)}
         <div class="speech">
-          <span class="micro">${state.lastEventTitle ? "处理反馈" : primaryMeta?.owner || "会议秘书"}</span>
-          <strong>${speechTitle}</strong>
-          <div class="hint">${speechHint}</div>
+          <span class="micro">${hasHandlingFeedback ? "处理反馈" : agentSourceLabel(state.roundContent.source)}</span>
+          <strong>${escapeHtml(speechTitle)}</strong>
+          <div class="hint">${escapeHtml(speechHint)}</div>
         </div>
         <div class="device-row">
           ${Object.entries(kpiMeta)
@@ -328,6 +354,7 @@ function renderGame() {
 
 function renderReport() {
   const report = state.report;
+  const reportAgent = reportAgentView(report);
   const handledText = `${report.handledCount ?? 0} 件 / 清 ${report.resolvedCount ?? 0}`;
   const remainingText = buildRemainingText(report);
   const timingText = reportTimingText(report);
@@ -363,6 +390,14 @@ function renderReport() {
           <strong>本轮遗憾</strong>
           <span>${regret}</span>
         </div>
+        <div class="report-line compact agent-review ${reportAgent.className}">
+          <div class="agent-card-head">
+            <strong>部门复盘</strong>
+            <span class="agent-status">${reportAgent.label}</span>
+          </div>
+          <span>${escapeHtml(report.reportComment || buildLocalReportComment(report))}</span>
+          ${reportAgent.canRetry ? '<button class="agent-retry" data-action="retry-ai">重试 AI</button>' : ""}
+        </div>
         <div class="report-line compact next-preview">
           <strong>下轮打法</strong>
           <span>${nextTip}</span>
@@ -383,6 +418,8 @@ function renderArchive() {
   const archive = state.archive;
   const latest = archive.reports[0];
   const recentReports = archive.reports.slice(0, 3);
+  const latestMemory = archive.memoryFacts[0];
+  const latestComment = latest?.reportComment || "部门还没有形成稳定态度，先让它经历一轮事故。";
   return `
     <section class="archive">
       <div class="archive-card">
@@ -411,6 +448,14 @@ function renderArchive() {
           <strong>下轮白板</strong>
           <span>${latest?.nextPreview || "白板干净得很可疑，背部基建部在门口探头。"}</span>
         </div>
+        <div class="report-line agent-memory">
+          <div class="agent-card-head">
+            <strong>Agent 记忆</strong>
+            <span class="agent-status">${agentSourceLabel(latest?.agentSource)}</span>
+          </div>
+          <span>${escapeHtml(latestMemory?.label || "暂时没有可收录的策略习惯。")}</span>
+          <em>${escapeHtml(latestComment)}</em>
+        </div>
         <div class="report-line">
           <strong>轮值表</strong>
           <span>腿部事业群 -> 背部基建部 -> 胸部事业部。休息日记为集团停机维护。</span>
@@ -427,7 +472,7 @@ function renderArchiveReport(report) {
   const remainingText = buildRemainingText(report);
   return `
     <div class="archive-report">
-      <strong>${report.title}</strong>
+      <strong>${escapeHtml(report.title)}</strong>
       <span>${report.date || "本地记录"} · ${report.rating || "未评级"} · ${timingText}</span>
       <em>${report.culture || "试营业观察型"} · 遗留 ${remainingText}</em>
     </div>
@@ -446,17 +491,18 @@ function renderDevice(key, meta, active) {
 }
 
 function renderIncidentModal(incident, handlings, disabled) {
-  const meta = incidentCatalog[incident.id];
+  const meta = incidentDisplayMeta(incident.id);
   return `
     <div class="modal-scrim" data-action="close-modal">
-      <section class="incident-modal" role="dialog" aria-modal="true" aria-label="${meta.title}" data-stop-propagation="true">
+      <section class="incident-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(meta.title)}" data-stop-propagation="true">
         <div class="modal-head">
-          <span class="micro">${meta.owner}</span>
+          <span class="micro">${escapeHtml(meta.owner)}</span>
           <button class="modal-close" data-action="close-modal" aria-label="关闭">×</button>
-          <h2><b>${meta.icon}</b>${meta.title}</h2>
+          <h2><b>${meta.icon}</b>${escapeHtml(meta.title)}</h2>
           <em>${"!".repeat(incident.severity)}</em>
         </div>
-        <p class="modal-line">${meta.line}</p>
+        <p class="modal-line">${escapeHtml(meta.line)}</p>
+        <p class="modal-detail">${escapeHtml(meta.detail)}</p>
         <div class="modal-actions ${handlings.length === 3 ? "three" : handlings.length === 4 ? "four" : ""}">
           ${handlings.map((handlingId) => renderModalAction(handlingId, incident.id, disabled)).join("")}
         </div>
@@ -483,14 +529,14 @@ function renderIncidents(enabled, selectedId) {
   }
   return active
     .map((incident) => {
-      const meta = incidentCatalog[incident.id];
+      const meta = incidentDisplayMeta(incident.id);
       const selected = !incident.ghost && incident.id === selectedId ? "hot" : "";
       const feedback = incidentFeedbackClass(incident.id);
       const ghost = incident.ghost ? "ghost" : "";
       return `
         <button class="incident-marker incident-${incident.id} severity-${incident.severity} ${selected} ${feedback} ${ghost}" data-action="incident" data-incident="${incident.id}" ${enabled && !incident.ghost ? "" : "disabled"} aria-pressed="${selected ? "true" : "false"}">
           <b>${meta.icon}</b>
-          <span>${meta.cardTitle || meta.title}</span>
+          <span>${escapeHtml(meta.cardTitle || meta.title)}</span>
           <em>${"!".repeat(incident.severity)}</em>
         </button>
       `;
@@ -524,6 +570,7 @@ function bindActions() {
       if (action === "settle") settleRound();
       if (action === "archive") setPhase("archive");
       if (action === "home") setPhase("home");
+      if (action === "retry-ai") retryAgentRequest();
     });
   });
   document.querySelectorAll("[data-stop-propagation]").forEach((element) => {
@@ -536,17 +583,20 @@ function setPhase(phase) {
   clearPendingHandling();
   state.phase = phase;
   render();
+  if (phase === "home") ensureRoundContentPrepared();
 }
 
 function setDuration(duration) {
   state.duration = duration;
   render();
+  ensureRoundContentPrepared();
 }
 
 function startGame() {
   clearFeedback();
   clearPendingHandling();
   stopTimer();
+  state.roundContent = promotePreparedPack(state.duration) || localRoundContent(state.duration);
   state.roundId += 1;
   state.phase = "game";
   state.timeLeft = state.duration;
@@ -708,6 +758,7 @@ function settleRound() {
   const nextTip = buildNextTip(metrics);
   const nextPreview = buildNextPreview({ rating, culture, topRisk, metrics });
   const report = {
+    reportId: createReportId(),
     date: todayKey(),
     title,
     rating,
@@ -734,13 +785,18 @@ function settleRound() {
     highlight,
     regret,
     nextTip,
-    nextPreview
+    nextPreview,
+    history: state.history.map(({ handling, target, eventTitle }) => ({ handling, target, eventTitle })),
+    reportComment: "",
+    agentSource: "preparing"
   };
+  report.reportComment = buildLocalReportComment(report);
 
   state.report = report;
   saveReport(report);
   state.phase = "report";
   render();
+  prepareRoundContent({ report });
 }
 
 function seedIncidents(duration) {
@@ -905,12 +961,13 @@ function escalatePressure() {
   if (!change) return;
   queueIncidentFeedback([change], { source: "escalation" });
 
-  const meta = incidentCatalog[change.id];
+  const ruleMeta = incidentCatalog[change.id];
+  const displayMeta = incidentDisplayMeta(change.id);
   state.selectedIncidentId = change.id;
   if (state.modalIncidentId && !hasActiveIncident(state.modalIncidentId)) state.modalIncidentId = "";
-  state.lastEventTitle = `事故升级：${meta.title}`;
-  state.lastReaction = change.next >= 3 ? `升到 ${change.next} 级，贴纸：${meta.risk} +1。` : `升到 ${change.next} 级，先处理它。`;
-  if (change.next >= 3) state.risks.push(`${meta.risk} +1`);
+  state.lastEventTitle = `事故升级：${displayMeta.title}`;
+  state.lastReaction = change.next >= 3 ? `升到 ${change.next} 级，贴纸：${ruleMeta.risk} +1。` : `升到 ${change.next} 级，先处理它。`;
+  if (change.next >= 3) state.risks.push(`${ruleMeta.risk} +1`);
 }
 
 function getIncident(id) {
@@ -1029,7 +1086,7 @@ function previewImpact(handlingId, targetId) {
 }
 
 function buildHandlingTitle(handlingId, targetId) {
-  const targetName = incidentCatalog[targetId]?.title || "现场事故";
+  const targetName = incidentDisplayMeta(targetId).title || "现场事故";
   const opener = handlingTypes[handlingId]?.feedbackOpener || "已处理";
   return `${opener}：${targetName}`;
 }
@@ -1047,17 +1104,18 @@ function formatTargetChanges(changes, targetId) {
   const parts = [];
 
   if (target) {
-    const name = incidentCatalog[target.id].title;
-    if (target.next < target.prev) parts.push(`${name}${target.next === 0 ? "清掉" : `降到 ${target.next}`}。`);
+    const displayMeta = incidentDisplayMeta(target.id);
+    const name = displayMeta.title;
+    if (target.next < target.prev) parts.push(target.next === 0 ? `${name}：${displayMeta.resolvedFlavor || "已清掉"}。` : `${name}降到 ${target.next}。`);
     else parts.push(`${name}升到 ${target.next}。`);
   } else {
-    parts.push(`${incidentCatalog[targetId].title}暂稳。`);
+    parts.push(`${incidentDisplayMeta(targetId).title}暂稳。`);
   }
 
   if (sideEffects.length) {
     parts.push(
       `旁边：${sideEffects
-        .map((change) => `${incidentCatalog[change.id].title}+${change.next - change.prev}`)
+        .map((change) => `${incidentDisplayMeta(change.id).title}+${change.next - change.prev}`)
         .join("、")}。`
     );
   }
@@ -1398,36 +1456,433 @@ function buildRemainingText(report) {
 }
 
 function saveReport(report) {
-  const archive = loadArchive();
+  const archive = state.archive;
   const day = todayKey();
   if (!archive.operatingDays.includes(day)) archive.operatingDays.push(day);
   archive.meetingCount += 1;
   archive.totalMeetingSeconds += report.meetingSeconds;
   archive.culture = report.culture;
-  archive.pushCount += state.history.filter((item) => item.handling === "push").length;
+  strategyIds.forEach((strategyId) => {
+    archive.strategyCounts[strategyId] += report.history.filter((item) => item.handling === strategyId).length;
+  });
+  archive.pushCount = archive.strategyCounts.push;
   archive.reports.unshift(report);
   archive.reports = archive.reports.slice(0, 12);
+  archive.memoryFacts = buildMemoryFacts(archive.reports);
   if (!archive.titles.includes(report.title)) archive.titles.unshift(report.title);
   archive.titles = archive.titles.slice(0, 16);
   state.archive = archive;
-  window.localStorage.setItem(saveKey, JSON.stringify(archive));
+  persistArchive();
 }
 
 function loadArchive() {
   try {
     const saved = JSON.parse(window.localStorage.getItem(saveKey) || "{}");
-    return {
+    const reports = (Array.isArray(saved.reports) ? saved.reports : []).slice(0, 12).map(normalizeStoredReport);
+    const historyCounts = countStrategies(reports.flatMap((report) => report.history));
+    const savedCounts = saved.strategyCounts && typeof saved.strategyCounts === "object" ? saved.strategyCounts : {};
+    const strategyCounts = emptyStrategyCounts();
+    strategyIds.forEach((strategyId) => {
+      const legacyPushCount = strategyId === "push" ? Number(saved.pushCount || 0) : 0;
+      strategyCounts[strategyId] = Math.max(0, Number(savedCounts[strategyId] ?? legacyPushCount ?? historyCounts[strategyId]) || 0);
+      if (savedCounts[strategyId] === undefined && strategyId !== "push") strategyCounts[strategyId] = historyCounts[strategyId];
+      if (strategyId === "push" && savedCounts[strategyId] === undefined) strategyCounts[strategyId] = Math.max(legacyPushCount, historyCounts.push);
+    });
+    const archive = {
+      schemaVersion: 3,
       operatingDays: Array.isArray(saved.operatingDays) ? saved.operatingDays : [],
       meetingCount: Number(saved.meetingCount || 0),
       totalMeetingSeconds: Number(saved.totalMeetingSeconds || 0),
       culture: saved.culture || "",
-      reports: Array.isArray(saved.reports) ? saved.reports : [],
+      reports,
       titles: Array.isArray(saved.titles) ? saved.titles : [],
-      pushCount: Number(saved.pushCount || 0)
+      pushCount: strategyCounts.push,
+      strategyCounts,
+      memoryFacts: buildMemoryFacts(reports),
+      preparedRoundPack: null
     };
+    archive.preparedRoundPack = normalizeStoredRoundPack(saved.preparedRoundPack, archive.memoryFacts);
+    return archive;
   } catch {
-    return { operatingDays: [], meetingCount: 0, totalMeetingSeconds: 0, culture: "", reports: [], titles: [], pushCount: 0 };
+    return emptyArchive();
   }
+}
+
+function emptyArchive() {
+  return {
+    schemaVersion: 3,
+    operatingDays: [],
+    meetingCount: 0,
+    totalMeetingSeconds: 0,
+    culture: "",
+    reports: [],
+    titles: [],
+    pushCount: 0,
+    strategyCounts: emptyStrategyCounts(),
+    memoryFacts: [],
+    preparedRoundPack: null
+  };
+}
+
+function emptyStrategyCounts() {
+  return { comfort: 0, push: 0, vision: 0, deflect: 0 };
+}
+
+function countStrategies(history) {
+  const counts = emptyStrategyCounts();
+  (Array.isArray(history) ? history : []).forEach((item) => {
+    if (strategyIds.includes(item?.handling)) counts[item.handling] += 1;
+  });
+  return counts;
+}
+
+function normalizeStoredReport(report, index) {
+  const value = report && typeof report === "object" ? report : {};
+  const history = (Array.isArray(value.history) ? value.history : [])
+    .filter((item) => strategyIds.includes(item?.handling) && incidentCatalog[item?.target])
+    .map((item) => ({ handling: item.handling, target: item.target, eventTitle: String(item.eventTitle || "").slice(0, 80) }));
+  return {
+    ...value,
+    reportId: typeof value.reportId === "string" && value.reportId ? value.reportId : legacyReportId(value, index),
+    history,
+    reportComment: typeof value.reportComment === "string" ? value.reportComment.slice(0, 120) : "",
+    agentSource: ["ai", "local", "preparing"].includes(value.agentSource) ? value.agentSource : "local"
+  };
+}
+
+function legacyReportId(report, index) {
+  return `legacy-${hashText(`${report.date || ""}|${report.title || ""}|${report.meetingSeconds || 0}|${index}`)}`;
+}
+
+function createReportId() {
+  return `report-${Date.now().toString(36)}-${state.roundId.toString(36)}`;
+}
+
+function hashText(value) {
+  let hash = 2166136261;
+  for (const character of String(value)) {
+    hash ^= character.charCodeAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function buildMemoryFacts(reports) {
+  const recent = (Array.isArray(reports) ? reports : []).slice(0, 5);
+  if (!recent.length) return [];
+  const facts = [];
+  const counts = countStrategies(recent.flatMap((report) => report.history || []));
+  const topStrategy = strategyIds
+    .map((id) => ({ id, count: counts[id] }))
+    .sort((a, b) => b.count - a.count || strategyIds.indexOf(a.id) - strategyIds.indexOf(b.id))[0];
+  if (topStrategy?.count) {
+    facts.push({ id: `strategy:${topStrategy.id}`, label: `最近几局更常用${handlingTypes[topStrategy.id].label}。` });
+  }
+
+  const latest = recent[0];
+  facts.push({ id: `result:${latest.reportId}`, label: `上一局评级为“${latest.rating || "未评级"}”，节奏是${reportTimingText(latest)}。` });
+  if (latest.topRisk && latest.topRisk !== "无新增贴纸") {
+    facts.push({ id: `risk:${latest.reportId}`, label: `上一局最显眼的风险是“${cleanRiskLabel(latest.topRisk)}”。` });
+  }
+  const leftover = Number(latest.remainingSeverity ?? latest.unresolved ?? 0);
+  if (leftover > 0) {
+    facts.push({ id: `leftover:${latest.reportId}`, label: "上一局仍有事故没有清完。" });
+  } else {
+    facts.push({ id: `leftover:${latest.reportId}`, label: "上一局事故已经清场。" });
+  }
+  return facts.slice(0, 4);
+}
+
+function persistArchive() {
+  try {
+    window.localStorage.setItem(saveKey, JSON.stringify(state.archive));
+  } catch {
+    // Storage is optional; the active round remains playable if persistence is unavailable.
+  }
+}
+
+function updateReportAgentState(reportId, updates) {
+  if (!reportId) return false;
+  const reportIndex = state.archive.reports.findIndex((report) => report.reportId === reportId);
+  if (reportIndex < 0) return false;
+  const updated = { ...state.archive.reports[reportIndex], ...updates };
+  state.archive.reports[reportIndex] = updated;
+  if (state.report?.reportId === reportId) state.report = updated;
+  persistArchive();
+  return true;
+}
+
+function localRoundContent(duration) {
+  const briefings = {
+    30: "腿部事业群已开快速会：先点最急事故，两个章用完就复工。",
+    60: "腿部事业群把白板推到门口：四次处理，别让一张牌坐大。",
+    90: "腿部事业群记得这是恢复预算：五次处理，准点比口号重要。"
+  };
+  return { source: "local", duration, briefing: briefings[duration] || briefings[90], memoryFactId: "", incidents: [] };
+}
+
+function incidentDisplayMeta(incidentId) {
+  const base = incidentCatalog[incidentId] || {
+    id: incidentId,
+    owner: "会议秘书",
+    title: "现场事故",
+    cardTitle: "现场事故",
+    icon: "事",
+    line: "现场需要处理。",
+    detail: "先选择一个处理方式。",
+    resolvedFlavor: "暂时收住"
+  };
+  const overlay = state.roundContent?.incidents?.find((incident) => incident.id === incidentId) || {};
+  return {
+    ...base,
+    title: overlay.title || base.title,
+    cardTitle: overlay.title || base.cardTitle || base.title,
+    line: overlay.line || base.line,
+    detail: overlay.detail || base.detail,
+    resolvedFlavor: overlay.resolvedFlavor || base.resolvedFlavor
+  };
+}
+
+function preparedPackForDuration(duration) {
+  const pack = state.archive.preparedRoundPack;
+  return pack && pack.duration === duration ? pack : null;
+}
+
+function hasPreparedPack(archive, duration) {
+  return Boolean(archive?.preparedRoundPack && archive.preparedRoundPack.duration === duration);
+}
+
+function promotePreparedPack(duration) {
+  const pack = preparedPackForDuration(duration);
+  if (!pack) return null;
+  state.archive.preparedRoundPack = null;
+  if (state.agent.status === "ready") state.agent.status = "idle";
+  persistArchive();
+  return { ...pack, incidents: pack.incidents.map((incident) => ({ ...incident })) };
+}
+
+function normalizeStoredRoundPack(pack, memoryFacts) {
+  if (!pack || typeof pack !== "object" || pack.source !== "ai") return null;
+  const duration = Number(pack.duration);
+  if (!durationOptions[duration]) return null;
+  return normalizeNextRound(pack, duration, memoryFacts, false);
+}
+
+function normalizeNextRound(nextRound, duration, memoryFacts, requireGeneratedContent = true) {
+  if (!nextRound || typeof nextRound !== "object") return null;
+  const allowedMemoryIds = new Set((memoryFacts || []).map((fact) => fact.id));
+  const briefing = safeAiText(nextRound.briefing, 100);
+  const incidents = [];
+  const seen = new Set();
+  (Array.isArray(nextRound.incidents) ? nextRound.incidents : []).forEach((incident) => {
+    if (!incident || typeof incident !== "object" || !incidentCatalog[incident.id] || seen.has(incident.id)) return;
+    const normalized = {
+      id: incident.id,
+      title: safeAiText(incident.title, 18),
+      line: safeAiText(incident.line, 72),
+      detail: safeAiText(incident.detail, 90),
+      resolvedFlavor: safeAiText(incident.resolvedFlavor, 32)
+    };
+    if (!normalized.title && !normalized.line && !normalized.detail && !normalized.resolvedFlavor) return;
+    seen.add(incident.id);
+    incidents.push(normalized);
+  });
+  if (requireGeneratedContent && !briefing && !incidents.length) return null;
+  if (!briefing && !incidents.length) return null;
+  return {
+    source: "ai",
+    duration,
+    briefing: briefing || localRoundContent(duration).briefing,
+    memoryFactId: allowedMemoryIds.has(nextRound.memoryFactId) ? nextRound.memoryFactId : "",
+    incidents,
+    preparedAt: Number(nextRound.preparedAt || Date.now())
+  };
+}
+
+function safeAiText(value, maxLength) {
+  if (typeof value !== "string") return "";
+  const text = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (!text || containsUnsafeTrainingAdvice(text)) return "";
+  return text.slice(0, maxLength);
+}
+
+function containsUnsafeTrainingAdvice(text) {
+  return /(伤病|受伤|疼痛|痛感|医生|就医|诊断|治疗|康复训练|后遗症|真实训练|训练描述|训练周期|训练效率|训练效果|生物力学|运动链|力线|发力|静态拉伸|拉伸流程|训练重量|公斤|\bkg\b|动作姿势|坐姿|调整姿势|训练建议|停止训练|继续训练|真实身体|身体倾斜|失去支撑|支撑力|影响呼吸|呼吸困难|站立|行走|小腿.{0,8}(支撑|稳定))/i.test(text);
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+function homeAgentView(preparedPack) {
+  if (preparedPack) {
+    return { label: "AI Agent", className: "is-ai", title: "本轮开场已备好", message: preparedPack.briefing, canRetry: false };
+  }
+  if (state.agent.status === "preparing") {
+    return { label: "准备中", className: "is-preparing", title: "AI 正在整理事故稿", message: "可以直接开始；没有等到时会自动使用本地预案。", canRetry: false };
+  }
+  return {
+    label: "本地预案",
+    className: "is-local",
+    title: "部门使用固定值班稿",
+    message: state.agent.error || localRoundContent(state.duration).briefing,
+    canRetry: state.agent.status === "failed"
+  };
+}
+
+function reportAgentView(report) {
+  if (report.agentSource === "ai") return { label: "AI Agent", className: "is-ai", canRetry: false };
+  if (report.agentSource === "preparing") return { label: "准备中", className: "is-preparing", canRetry: false };
+  return { label: "本地预案", className: "is-local", canRetry: state.agent.status === "failed" };
+}
+
+function agentSourceLabel(source) {
+  if (source === "ai") return "AI Agent";
+  if (source === "preparing") return "准备中";
+  return "本地预案";
+}
+
+function buildLocalReportComment(report) {
+  const counts = countStrategies(report.history);
+  const top = strategyIds.map((id) => ({ id, count: counts[id] })).sort((a, b) => b.count - a.count)[0];
+  if (!top?.count) return "这局你没有正式处理事故，腿部事业群把沉默记进了值班记录。";
+  if (Number(report.remainingSeverity || 0) > 0) {
+    return `腿部事业群记住你常用${handlingTypes[top.id].label}，但这局仍留下 ${report.remainingSeverity} 级事故。`;
+  }
+  return `腿部事业群记住你常用${handlingTypes[top.id].label}，这次把事故清到了零。`;
+}
+
+function ensureRoundContentPrepared() {
+  if (preparedPackForDuration(state.duration)) {
+    state.agent.status = "ready";
+    state.agent.error = "";
+    renderAgentSurface();
+    return;
+  }
+  if (state.agent.status === "preparing" && state.agent.requestDuration === state.duration) return;
+  prepareRoundContent({ duration: state.duration });
+}
+
+function retryAgentRequest() {
+  const report = state.phase === "report" ? state.report : null;
+  prepareRoundContent({ duration: report?.duration || state.duration, report, force: true });
+}
+
+async function prepareRoundContent({ duration = state.duration, report = null, force = false } = {}) {
+  const reportId = report?.reportId || "";
+  if (!reportId && !durationOptions[duration]) return;
+  if (!reportId && !force && preparedPackForDuration(duration)) return;
+
+  supersedeAgentRequest();
+  const requestToken = ++state.agent.requestSequence;
+  const controller = new AbortController();
+  const requestMemoryFacts = state.archive.memoryFacts.map((fact) => ({ id: fact.id, label: fact.label }));
+  state.agent.activeRequestToken = requestToken;
+  state.agent.requestDuration = duration;
+  state.agent.targetReportId = reportId;
+  state.agent.controller = controller;
+  state.agent.status = "preparing";
+  state.agent.error = "";
+  if (reportId) updateReportAgentState(reportId, { agentSource: "preparing" });
+  renderAgentSurface();
+
+  const timeout = window.setTimeout(() => controller.abort(), aiRequestBudgetMs);
+  try {
+    const response = await fetch("/api/ai-secretary", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "round_content", context: buildRoundContentContext(duration, report, requestMemoryFacts) }),
+      signal: controller.signal
+    });
+    if (!response.ok) throw new Error(`AI_HTTP_${response.status}`);
+    const payload = await response.json();
+    if (!isCurrentAgentRequest(requestToken)) return;
+    const normalized = normalizeAiPayload(payload, duration, requestMemoryFacts);
+    if (!normalized) throw new Error("AI_INVALID_PAYLOAD");
+
+    if (reportId) {
+      const comment = normalized.reportComment || buildLocalReportComment(report);
+      updateReportAgentState(reportId, { reportComment: comment, agentSource: normalized.reportComment ? "ai" : "local" });
+    }
+    state.archive.preparedRoundPack = normalized.nextRound;
+    state.agent.status = "ready";
+    state.agent.error = "";
+    persistArchive();
+    renderAgentSurface();
+  } catch (error) {
+    if (!isCurrentAgentRequest(requestToken)) return;
+    if (reportId) updateReportAgentState(reportId, { agentSource: "local" });
+    state.agent.status = "failed";
+    state.agent.error = error?.name === "AbortError" ? "AI 等待超过 22 秒，本轮已切到本地预案。" : "AI 暂时没有返回，本轮已切到本地预案。";
+    renderAgentSurface();
+  } finally {
+    window.clearTimeout(timeout);
+    if (isCurrentAgentRequest(requestToken)) {
+      state.agent.activeRequestToken = null;
+      state.agent.controller = null;
+      state.agent.requestDuration = 0;
+      state.agent.targetReportId = "";
+    }
+  }
+}
+
+function supersedeAgentRequest() {
+  if (!state.agent.activeRequestToken) return;
+  const previousReportId = state.agent.targetReportId;
+  state.agent.activeRequestToken = null;
+  state.agent.controller?.abort();
+  if (previousReportId) updateReportAgentState(previousReportId, { agentSource: "local" });
+}
+
+function isCurrentAgentRequest(token) {
+  return state.agent.activeRequestToken === token;
+}
+
+function buildRoundContentContext(duration, report, memoryFacts) {
+  const context = {
+    department: "legs",
+    duration,
+    incidentSlots: incidentOrder.map((id) => ({
+      id,
+      owner: incidentCatalog[id].owner,
+      baseTitle: incidentCatalog[id].title,
+      baseLine: incidentCatalog[id].line,
+      baseDetail: incidentCatalog[id].detail
+    })),
+    memoryFacts,
+    strategyCounts: { ...state.archive.strategyCounts }
+  };
+  if (report) {
+    context.previousRound = {
+      reportId: report.reportId,
+      rating: report.rating,
+      timingLabel: report.timingLabel,
+      culture: report.culture,
+      risks: Array.isArray(report.risks) ? report.risks : [],
+      history: (Array.isArray(report.history) ? report.history : []).map(({ handling, target, eventTitle }) => ({ handling, target, eventTitle }))
+    };
+  }
+  return context;
+}
+
+function normalizeAiPayload(payload, duration, memoryFacts) {
+  if (!payload || payload.ok !== true || payload.source !== "ai") return null;
+  const nextRound = normalizeNextRound(payload.nextRound, duration, memoryFacts, true);
+  if (!nextRound) return null;
+  return {
+    reportComment: safeAiText(payload.reportComment, 120),
+    nextRound,
+    secretaryNote: safeAiText(payload.secretaryNote, 100)
+  };
+}
+
+function renderAgentSurface() {
+  if (["home", "report", "archive"].includes(state.phase)) render();
 }
 
 function initialKpis(duration) {
